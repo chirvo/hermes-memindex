@@ -1,0 +1,23 @@
+name: memindex
+version: "1.0.0"
+description: "Local semantic memory over every past Hermes session. SQLite + sqlite-vec + a 30 MB ONNX embedding model — no daemon, no API key, no network at query time. Gives the agent cited recall of decisions, prices, hostnames and commands that live in old sessions, instead of a crawling external memory service."
+author: Futaba (Hermes) for Chirvo
+license: MIT
+homepage: https://github.com/chirvo/hermes-memindex
+manifest_version: 1
+kind: standalone
+requires_hermes: ">=0.22.0"
+tags: [memory, recall, sessions, sqlite, embeddings, local-first]
+
+provides_tools:
+  - mem_search    # hybrid FTS5 + vector recall over past sessions
+  - mem_stats     # index coverage and size
+  - mem_index     # bounded incremental indexing pass
+
+provides_hooks: []
+
+requires_env: []
+optional_env:
+  - MEMINDEX_VENV      # reuse an existing venv instead of $HERMES_HOME/memindex/venv
+  - MEMINDEX_DB        # alternate index file location
+  - MEMINDEX_AUTO_SETUP # "1" = create the venv automatically on first tool call

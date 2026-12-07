@@ -1,0 +1,27 @@
+#!/bin/sh
+# memindex — wrapper around the isolated CLI venv.
+#
+# The host Hermes process exports PYTHONPATH pointing at its own interpreter's
+# site-packages; importing onnxruntime from there fails inside our venv. Strip the
+# interpreter variables, then run our own python.
+set -eu
+
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+HERMES_HOME=${HERMES_HOME:-$HOME/.hermes}
+VENV=${MEMINDEX_VENV:-$HERMES_HOME/memindex/venv}
+PY="$VENV/bin/python"
+
+case "${1:-}" in
+    setup)
+        shift
+        exec env -u PYTHONPATH -u PYTHONHOME "$HERE/bin/setup.sh" "$@"
+        ;;
+esac
+
+if [ ! -x "$PY" ]; then
+    echo "memindex: no venv at $VENV" >&2
+    echo "run: $HERE/bin/memindex setup" >&2
+    exit 2
+fi
+
+exec env -u PYTHONPATH -u PYTHONHOME "$PY" "$HERE/cli/memindex.py" "$@"
