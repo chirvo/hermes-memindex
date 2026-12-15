@@ -67,6 +67,12 @@ def main() -> int:
     assert ar.trigger_reason("what did we decide about the VPS pricing last month?") == "history"
     assert ar.trigger_reason("thanks, sounds good") == ""
     assert ar.trigger_reason("how much is the contabo plan now?") == "entity+question"
+    # tooling talk must not fire on its own name; explicit history phrasing still does
+    assert ar.trigger_reason("Question: Can this plugin be written as a Skill? hermes-memindex") == ""
+    assert ar.trigger_reason("I did not paste anything related to memindex autorecall, just emails") == ""
+    assert ar.trigger_reason("when did we enable auto-recall?") == "history"
+    assert ar.trigger_reason("did we decide pricing for the contabo plan?") == "history"
+    assert ar.trigger_reason("Question: Can this plugin be written as a Skill? I received this email in irving@chirvo.com: hermes-memindex") == ""
     fake_hits = [{"day": "2026-12-05", "role": "user", "title": "A very long session title that keeps going",
                   "snippet": "x" * 400, "sim": 0.8} for _ in range(3)]
     block = ar.build_context(fake_hits)

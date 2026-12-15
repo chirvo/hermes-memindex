@@ -65,7 +65,10 @@ name inside a question) it runs `recall` for the top 3 hits, drops anything belo
 similarity 0.70, and appends a ≤600-char dated block to the user message. Hits already
 injected in the current session are not repeated, and the current session is excluded from
 the search. Everything else — greetings, short replies, slash commands, cron prompts,
-non-historical chat — is skipped before any embedding runs.
+non-historical chat — is skipped before any embedding runs. Two mop-up rules keep the gate honest: talking about the
+recall tooling itself (memindex, auto-recall, the plugin) never counts as a topic, and
+email addresses / URLs are stripped before the entity check (a signature `irving@chirvo.com`
+is not a project mention).
 
 Every turn is logged to `$HERMES_HOME/memindex/autorecall.jsonl` with the gate reason, hit
 dates/sims, latency and injected size, so the hook can be reviewed instead of trusted:

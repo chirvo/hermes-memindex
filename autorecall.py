@@ -48,7 +48,7 @@ HISTORY_RE = re.compile(
     r"we (?:decided|agreed|settled|chose|picked|said|did|tried|built|found|fixed|hit|had|used to|discussed|reviewed)|"
     r"(?:what|which|how|when|where|who|why) did we|"
     r"when we (?:did|built|fixed|talked|decided|ran|set up|broke)|"
-    r"did we (?:ever|already|try)|have we (?:ever|already)|haven'?t we|"
+    r"did we (?:ever|already|try|decide|agree|choose|pick|pay|build|run|fix|set up|use)|haven'?t we|have we (?:ever|already)|"
     r"remember (?:when|what|how|that)|remind me (?:what|when|how|which|where)|"
     r"recall|history|historical|old session|past session|previous session|"
     r"what happened (?:with|to)|superseded"
@@ -111,11 +111,23 @@ def classify_skip(prompt: str, platform: str = "") -> str:
     return ""
 
 
+# Talking about the recall tooling itself is not a historical topic. Masked out before the
+# entity+question check so a meta question ("can memindex be a skill?") does not fire on
+# the word "memindex"; explicit history phrasing ("when did we enable auto-recall?") still does.
+META_RE = re.compile(
+    r"(?i)\b(auto[- ]?recall|autorecall|pre_llm_call|memindex|hermes-memindex|mem_search|"
+    r"mem_stats|mem_index|session-recall|recall (?:hook|block|plugin|tooling|log))\b"
+)
+CONTACT_RE = re.compile(r"(?i)\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b|https?://\S+")
+
+
 def trigger_reason(prompt: str) -> str:
     """'history' / 'entity+question' / '' — only historical prompts get recall."""
     if HISTORY_RE.search(prompt):
         return "history"
-    if ENTITY_RE.search(prompt) and QUESTION_RE.search(prompt):
+    # tooling talk and email/URL boilerplate are not topics worth recalling
+    stmt = CONTACT_RE.sub(" ", META_RE.sub(" ", prompt))
+    if ENTITY_RE.search(stmt) and QUESTION_RE.search(stmt):
         return "entity+question"
     return ""
 
