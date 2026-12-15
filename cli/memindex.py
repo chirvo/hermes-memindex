@@ -12,6 +12,7 @@ No daemon, no Postgres, no LLM calls, no network at query time.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sqlite3
@@ -319,6 +320,158 @@ def cmd_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_recall(args: argparse.Namespace) -> int:
+    """Machine-readable search for the pre_llm_call auto-recall hook.
+
+    Same hybrid ranking as ``search``, plus the raw vector distance (embeddings are
+    unit-norm, so cosine similarity = 1 - d^2/2) so the caller can drop weak hits.
+    Emits one JSON object on stdout.
+    """
+    q = re.sub(r"\s+", " ", args.query).strip()[: args.qchars]
+    if not q:
+        print(json.dumps({"query": "", "hits": [], "error": "empty query"}))
+        return 1
+    db = open_index()
+    pool = max(args.k * 5, 20)
+    from sqlite_vec import serialize_float32
+
+    qvec = list(embedder().query_embed([q]))[0]
+
+    where, params = [], []
+    if args.exclude_session:
+        where.append("d.session_id != ?")
+        params.append(args.exclude_session)
+    filt = (" AND " + " AND ".join(where)) if where else ""
+
+    vec_rows = db.execute(
+        f"""SELECT v.rowid, v.distance FROM vec_chunks v
+            JOIN docs d ON d.id = v.rowid
+            WHERE v.embedding MATCH ? AND k = ?{filt}
+            ORDER BY v.distance""",
+        (serialize_float32(qvec), pool, *params),
+    ).fetchall()
+    dist = {rid: d for rid, d in vec_rows}
+
+    fts_rows: list[tuple[int, float]] = []
+    fq = _fts_query(q)
+    if fq:
+        fts_rows = db.execute(
+            f"""SELECT f.rowid, bm25(docs_fts) FROM docs_fts f
+                JOIN docs d ON d.id = f.rowid
+                WHERE docs_fts MATCH ?{filt}
+                ORDER BY 2 LIMIT ?""",
+            (fq, *params, pool),
+        ).fetchall()
+
+    scores: dict[int, float] = {}
+    for rank, (rid, _d) in enumerate(vec_rows):
+        scores[rid] = scores.get(rid, 0.0) + 1.0 / (60 + rank)
+    for rank, (rid, _bm) in enumerate(fts_rows):
+        scores[rid] = scores.get(rid, 0.0) + 1.0 / (60 + rank)
+
+    kept: list[dict] = []
+    dropped_far = 0
+    for rid, score in sorted(scores.items(), key=lambda kv: -kv[1]):
+        d = dist.get(rid)
+        sim = (1.0 - d * d / 2.0) if d is not None else None
+        if args.min_sim > 0 and sim is not None and sim < args.min_sim:
+            dropped_far += 1
+            continue
+        kept.append({"id": rid, "score": round(score, 4),
+                     "dist": None if d is None else round(d, 4),
+                     "sim": None if sim is None else round(sim, 4)})
+        if len(kept) >= args.k * 2:
+            break
+
+    hits: list[dict] = []
+    if kept:
+        ids = [k["id"] for k in kept]
+        ph = ",".join("?" * len(ids))
+        info = {
+            r[0]: r
+            for r in db.execute(
+                f"SELECT id, role, ts, session_id, text FROM docs WHERE id IN ({ph})", ids
+            )
+        }
+        titles = session_titles([info[i][3] for i in ids if i in info])
+        seen: set[str] = set()
+        for k in kept:
+            row = info.get(k["id"])
+            if not row:
+                continue
+            _, role, ts, session_id, text = row
+            norm = re.sub(r"\s+", " ", text).strip()
+            fingerprint = norm[:150].lower()  # same passage indexed twice (e.g. mirrored sessions)
+            if fingerprint in seen:
+                continue
+            seen.add(fingerprint)
+            k["day"] = time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else "?"
+            k["role"] = role
+            k["title"] = titles.get(session_id, "")
+            k["snippet"] = norm[: args.chars]
+            hits.append(k)
+            if len(hits) >= args.k:
+                break
+
+    print(json.dumps({"query": q, "hits": hits, "dropped_far": dropped_far,
+                      "vec": len(vec_rows), "fts": len(fts_rows)}, ensure_ascii=False))
+    return 0 if hits else 1
+
+
+def cmd_autorecall_report(args: argparse.Namespace) -> int:
+    """Summarise the auto-recall hook log (one JSON line per turn)."""
+    log_path = HERMES_HOME / "memindex" / "autorecall.jsonl"
+    if not log_path.exists():
+        print("no auto-recall log yet at %s" % log_path)
+        return 1
+    since = time.time() - args.days * 86400 if args.days else 0.0
+    rows: list[dict] = []
+    for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            r = json.loads(line)
+        except Exception:
+            continue
+        ts = r.get("ts_epoch")
+        if since and (not ts or ts < since):
+            continue
+        rows.append(r)
+    if not rows:
+        print("no turns logged in the last %s days" % args.days)
+        return 0
+
+    fired = [r for r in rows if r.get("fired")]
+    by_gate: dict[str, int] = {}
+    for r in rows:
+        g = r.get("gate") or "?"
+        by_gate[g] = by_gate.get(g, 0) + 1
+    mss = sorted(r.get("ms", 0) for r in fired)
+    p50 = mss[len(mss) // 2] if mss else 0
+    hits_total = sum(len(r.get("hits") or []) for r in fired)
+    empty = sum(1 for r in fired if not r.get("hits"))
+    chars = [r.get("chars", 0) for r in fired if r.get("chars")]
+    dropped = sum(r.get("dropped_far", 0) for r in fired)
+    print(f"window      last {args.days:g}d · {rows[0]['ts']} → {rows[-1]['ts']}")
+    print(f"turns       {len(rows)}  fired {len(fired)} ({100*len(fired)/len(rows):.0f}%)"
+          f" · empty-result fires {empty}")
+    print(f"gates       " + ", ".join(f"{k}={v}" for k, v in sorted(by_gate.items(), key=lambda kv: -kv[1])))
+    print(f"hits        {hits_total} ({hits_total/max(len(fired),1):.1f}/fire), {dropped} dropped below min-sim")
+    print(f"latency     p50 {p50} ms · max {mss[-1] if mss else 0} ms")
+    if chars:
+        print(f"injected    avg {sum(chars)//len(chars)} chars, max {max(chars)}")
+    print(f"log         {log_path} ({log_path.stat().st_size/1024:.0f} KB)")
+    if args.list:
+        print(f"\n--- last {args.list} fired ---")
+        for r in fired[-args.list:]:
+            hits = r.get("hits") or []
+            print(f"\n{r['ts']} · {r.get('platform','')} · {r.get('session','')} · gate={r.get('gate')} · {r.get('ms','?')}ms")
+            print(f"  q: {r.get('prompt','')[:110]}")
+            for h in hits:
+                print(f"  - {h.get('day')} {h.get('role')} [{h.get('sim')}] {h.get('title','')[:40]}: {h.get('snippet','')[:70]}")
+            if not hits:
+                print("  (no hits)")
+    return 0
+
+
 def cmd_stats(args: argparse.Namespace) -> int:
     db = open_index()
     docs = db.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
@@ -376,6 +529,20 @@ def main() -> int:
     ps.set_defaults(func=cmd_search)
 
     sub.add_parser("stats", help="index size and coverage").set_defaults(func=cmd_stats)
+    pr = sub.add_parser("recall", help="JSON search with similarity floor (auto-recall hook)")
+    pr.add_argument("query")
+    pr.add_argument("--k", type=int, default=3)
+    pr.add_argument("--chars", type=int, default=220, help="snippet width")
+    pr.add_argument("--qchars", type=int, default=500, help="query truncation")
+    pr.add_argument("--min-sim", type=float, default=0.70, help="drop hits below this cosine sim")
+    pr.add_argument("--exclude-session", help="skip chunks from this session id")
+    pr.add_argument("--json", action="store_true", help="(always JSON; kept for clarity)")
+    pr.set_defaults(func=cmd_recall)
+
+    par = sub.add_parser("autorecall-report", help="summarise the auto-recall hook log")
+    par.add_argument("--days", type=float, default=7)
+    par.add_argument("--list", type=int, default=10, help="show the last N fired turns")
+    par.set_defaults(func=cmd_autorecall_report)
     pss = sub.add_parser("sessions", help="sessions in the index")
     pss.add_argument("-n", type=int, default=20)
     pss.set_defaults(func=cmd_sessions)

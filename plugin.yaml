@@ -14,10 +14,14 @@ provides_tools:
   - mem_stats     # index coverage and size
   - mem_index     # bounded incremental indexing pass
 
-provides_hooks: []
+provides_hooks:
+  - pre_llm_call   # opt-in auto-recall: dated top-3 hits only on historical prompts
 
 requires_env: []
 optional_env:
   - MEMINDEX_VENV      # reuse an existing venv instead of $HERMES_HOME/memindex/venv
   - MEMINDEX_DB        # alternate index file location
   - MEMINDEX_AUTO_SETUP # "1" = create the venv automatically on first tool call
+  - MEMINDEX_AUTORECALL # "0" = disable pre_llm_call auto-recall (default on)
+  - MEMINDEX_AUTORECALL_MIN_SIM # cosine floor for injected hits (default 0.70)
+  - MEMINDEX_AUTORECALL_CHARS   # injection budget in chars (default 600)

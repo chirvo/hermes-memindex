@@ -56,6 +56,13 @@ Start at `k=4, chars=180`; widen only when the hits are off-topic. A normal look
 - No hits usually means wording, not absence: retry with fewer, plainer words before
   concluding the thing never happened.
 
+## Auto-recall block
+
+Since 2026-12-15 a `pre_llm_call` hook may append a short block headed
+`memindex auto-recall · past sessions...` to a historical prompt: up to 3 dated hits,
+≤600 chars, current session excluded. Those are leads from the same index — cite the date,
+and call `mem_search` when you need the full passage.
+
 ## Maintenance
 
 An hourly cron job normally keeps the index current; `mem_index` is for catching up on

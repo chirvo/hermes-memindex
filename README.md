@@ -49,11 +49,34 @@ bin/memindex search "dav.lab" --role user --days 30
 bin/memindex stats
 bin/memindex sessions -n 20
 bin/memindex index [--budget 700] [--full]
+bin/memindex recall "why did we drop Hindsight"   # JSON, similarity-floored (hook path)
+bin/memindex autorecall-report [--days 7] --list 5 # audit the auto-recall hook log
 ```
 
 Each hit prints `[score] date · role · session title` plus a snippet. The score is a
 reciprocal-rank fusion rank, not a probability — ~0.03 is strong. When hits disagree, the
 newer date wins: superseded decisions are never deleted, only outranked.
+
+## Auto-recall (opt-in, since 2026-12-15)
+
+The plugin registers one `pre_llm_call` hook (`autorecall.py`): on a turn whose prompt
+looks **historical** (past-tense "we decided/when did we/remember when…", or a known project
+name inside a question) it runs `recall` for the top 3 hits, drops anything below cosine
+similarity 0.70, and appends a ≤600-char dated block to the user message. Hits already
+injected in the current session are not repeated, and the current session is excluded from
+the search. Everything else — greetings, short replies, slash commands, cron prompts,
+non-historical chat — is skipped before any embedding runs.
+
+Every turn is logged to `$HERMES_HOME/memindex/autorecall.jsonl` with the gate reason, hit
+dates/sims, latency and injected size, so the hook can be reviewed instead of trusted:
+
+```bash
+bin/memindex autorecall-report --days 7 --list 10
+```
+
+Knobs: `MEMINDEX_AUTORECALL=0` (off), `MEMINDEX_AUTORECALL_MIN_SIM` (default 0.70),
+`MEMINDEX_AUTORECALL_K` (3), `MEMINDEX_AUTORECALL_CHARS` (600). Costs ~0.7 s per fired
+turn; skipped turns cost nothing.
 
 ## How it works
 
@@ -89,7 +112,8 @@ Measured on a 4 vCPU / 8 GB container: 12,858 messages → 19,765 chunks → 58 
 
 ```
 plugin.yaml            Hermes plugin manifest (tools, tags, optional env)
-__init__.py            register(ctx): tools + skill
+__init__.py            register(ctx): tools + skill + pre_llm_call hook
+autorecall.py          opt-in auto-recall hook: gate, inject, log
 tools.py               mem_search / mem_stats / mem_index handlers
 bin/memindex           wrapper: strips host interpreter vars, runs the venv
 bin/setup.sh           idempotent venv + dependency install

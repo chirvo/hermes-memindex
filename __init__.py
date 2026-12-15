@@ -13,9 +13,11 @@ _SKILL = Path(__file__).resolve().parent / "skills" / "session-recall" / "SKILL.
 
 
 def register(ctx):
+    from .autorecall import register_autorecall
     from .tools import register_tools
 
     register_tools(ctx)
+    register_autorecall(ctx)
     ctx.register_skill(
         "session-recall",
         _SKILL,
